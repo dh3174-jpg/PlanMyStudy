@@ -32,7 +32,7 @@ export async function mutate(command: Command): Promise<{ error?: string; chainI
         : supabase.from("prompt_chains").insert(values);
       const { data, error } = await query.select("id").single();
       if (error) throw error;
-      revalidatePath("/");
+      revalidatePath("/admin");
       return { chainId: data.id };
     }
     if (!validId(command.chainId)) throw new Error("Choose a chain first.");
@@ -73,7 +73,7 @@ export async function mutate(command: Command): Promise<{ error?: string; chainI
         if (writeError) throw writeError;
       }
     }
-    revalidatePath("/");
+    revalidatePath("/admin");
     return {};
   } catch (error) {
     return { error: error instanceof Error ? error.message : "The change could not be saved. Please try again." };
@@ -112,11 +112,11 @@ export async function createStarterChains(): Promise<{ error?: string; chainId?:
     // so the user can retry, without touching pre-existing or legacy records.
     const { error: cleanupError } = await supabase.from("prompt_chains").delete()
       .eq("workspace", WORKSPACE).in("id", chains.map(chain => chain.id));
-    revalidatePath("/");
+    revalidatePath("/admin");
     return { error: cleanupError
       ? "Starter chains were created, but their steps could not be saved. Refresh and add the steps manually."
       : "Starter steps could not be saved. No starter chains were kept; please try again." };
   }
-  revalidatePath("/");
+  revalidatePath("/admin");
   return { chainId: midterm.id };
 }

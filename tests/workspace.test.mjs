@@ -126,3 +126,29 @@ test("failed starter steps clean up only the newly created workspace chains", as
   assert.ok(scoped(cleanup));
   assert.equal(JSON.stringify(cleanup.filters.find(([key]) => key === "id")[1]), "[10,11,12]");
 });
+
+test("admin step creation, editing, deletion and reordering preserve chain scoping", async () => {
+  for (const command of [
+    { kind: "save-step", chainId: 7, prompt: "New step" },
+    { kind: "save-step", chainId: 7, stepId: 20, prompt: "Edited step" },
+    { kind: "delete-step", chainId: 7, stepId: 20 },
+    { kind: "move-step", chainId: 7, stepId: 20, direction: "down" },
+  ]) {
+    const h = harness();
+    assert.equal((await h.actions.mutate(command)).error, undefined);
+    assert.equal(h.authChecks(), 1);
+    assert.ok(scoped(h.calls[0]));
+    const write = h.calls.find(query => query.operation !== "select");
+    if (command.kind === "move-step") {
+      assert.equal(write.operation, "upsert");
+      assert.equal(JSON.stringify(write.values.map(step => [step.id, step.step_order])), "[[21,1],[20,2]]");
+      assert.ok(write.values.every(step => step.prompt_chain_id === 7));
+    } else if (write.operation === "insert") {
+      assert.equal(write.values.prompt_chain_id, 7);
+      assert.equal(write.values.step_order, 2);
+    } else {
+      assert.ok(write.filters.some(([key, value]) => key === "prompt_chain_id" && value === 7));
+      assert.ok(write.filters.some(([key, value]) => key === "id" && value === 20));
+    }
+  }
+});

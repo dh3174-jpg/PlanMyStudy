@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "PlanMyStudy | Prompt Chain Studio",
-  description: "A prompt-chain studio for personalized study planning.",
+  title: "PlanMyStudy | Your study time, organized",
+  description: "Personalized study plans for your next exam.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

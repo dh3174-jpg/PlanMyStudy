@@ -4,7 +4,7 @@ export type StudyInputs = {
   examDates: string;
   hardestSubjects: string;
   availability: string;
-  productiveTime: "Morning" | "Afternoon" | "Evening";
+  productiveTime: "Morning" | "Afternoon" | "Evening" | "No preference";
   notes: string;
 };
 export const planKeys = ["balanced", "intensive", "flexible"] as const;
@@ -17,6 +17,7 @@ export type StudyPlan = {
 export type StudyOutput = {
   recommendedPlan: PlanKey;
   recommendationReason: string;
+  priorityTopics?: string[];
   balanced: StudyPlan;
   intensive: StudyPlan;
   flexible: StudyPlan;
@@ -31,7 +32,7 @@ export function validateInputs(value: unknown): StudyInputs {
     if (!text(value[key])) throw new Error(`${label} is required.`);
     if ((value[key] as string).length > 6000) throw new Error(`${label} must be at most 6,000 characters.`);
   }
-  if (!["Morning", "Afternoon", "Evening"].includes(String(value.productiveTime))) throw new Error("Choose your preferred productive time.");
+  if (!["Morning", "Afternoon", "Evening", "No preference"].some(time => time === value.productiveTime)) throw new Error("Choose your preferred productive time.");
   if (typeof value.notes !== "string" || value.notes.length > 6000) throw new Error("Notes must be at most 6,000 characters.");
   return {
     courses: (value.courses as string).trim(), examDates: (value.examDates as string).trim(),
@@ -42,6 +43,7 @@ export function validateInputs(value: unknown): StudyInputs {
 
 export function isStudyOutput(value: unknown): value is StudyOutput {
   if (!record(value) || !planKeys.includes(value.recommendedPlan as PlanKey) || !text(value.recommendationReason)) return false;
+  if (value.priorityTopics !== undefined && (!Array.isArray(value.priorityTopics) || !value.priorityTopics.every(text))) return false;
   return planKeys.every(key => {
     const plan = value[key];
     return record(plan) && text(plan.title) && text(plan.summary) && Array.isArray(plan.schedule)
@@ -68,6 +70,7 @@ export const outputSchema = {
   properties: {
     recommendedPlan: { type: "string", enum: [...planKeys] },
     recommendationReason: { type: "string" },
+    priorityTopics: { type: "array", items: { type: "string" }, description: "Key exam topics to prioritize in the recommended plan" },
     balanced: planSchema, intensive: planSchema, flexible: planSchema,
   }, required: ["recommendedPlan", "recommendationReason", ...planKeys],
 };

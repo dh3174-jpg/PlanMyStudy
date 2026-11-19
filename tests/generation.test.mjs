@@ -24,9 +24,12 @@ const inputs = { courses: "Microeconomics", examDates: "Nov 12, 2026", hardestSu
 // Test fixture only; the application never substitutes generated responses.
 const plan = { title: "Study Plan", summary: "Focused review", schedule: [{ day: "Monday", time: "6–7 PM", course: "Microeconomics", activity: "Review practice problems" }] };
 const output = { recommendedPlan: "balanced", recommendationReason: "Matches the available time", balanced: plan, intensive: plan, flexible: plan };
-function runner(fetch) {
-  return load("../lib/gemini.ts", { "@/lib/study-plan": contracts }, {
-    process: { env: { GEMINI_API_KEY: "test-only" } }, fetch, AbortSignal,
+function runner(fetch, delays = []) {
+  return load("../lib/gemini.ts", {
+    "@/lib/study-plan": contracts,
+    "node:timers/promises": { setTimeout: async ms => { delays.push(ms); } },
+  }, {
+    process: { env: { GEMINI_API_KEY: "test-only" } }, fetch, AbortSignal, JSON,
   }).executeStudyChain;
 }
 const response = (text, finishReason = "STOP") => ({ ok: true, json: async () => ({ candidates: [{ finishReason, content: { parts: [{ text }] } }] }) });
@@ -66,11 +69,63 @@ test("steps run sequentially with original inputs, own prompt and immediate prev
   assert.equal(requests[0].generationConfig.responseMimeType, undefined);
   assert.equal(requests[2].generationConfig.responseMimeType, "application/json");
 });
-test("provider failures stop the chain and do not expose provider bodies", async () => {
+test("temporary provider errors retry only the failing step with the original request", async () => {
+  for (const failures of [[503], [429, 502]]) {
+    const requests = [];
+    const delays = [];
+    const execute = runner(async (_url, request) => {
+      requests.push(request);
+      if (requests.length === 1) return response("Priority analysis");
+      if (requests.length <= failures.length + 1) return providerFailure(failures[requests.length - 2]);
+      return response(JSON.stringify(output));
+    }, delays);
+    assert.deepEqual(await execute([{ prompt_text: "One" }, { prompt_text: "Two" }], inputs), output);
+    assert.equal(requests.length, failures.length + 2);
+    assert.deepEqual(delays, [1000, 2000].slice(0, failures.length));
+    assert.ok(requests.slice(1).every(request => request === requests[1]));
+    assert.equal(JSON.parse(JSON.parse(requests[1].body).contents[0].parts[0].text).previousStepResult, "Priority analysis");
+  }
+});
+
+const providerFailure = status => ({
+  ok: false,
+  status,
+  json: () => assert.fail("Provider error body must not be read"),
+});
+
+test("exhausted provider retries return a friendly error and never advance to the next step", async () => {
   let calls = 0;
-  const execute = runner(async () => { calls++; return { ok: false, status: 429, json: () => { throw new Error("Must not read provider error body"); } }; });
-  await assert.rejects(execute([{ prompt_text: "One" }, { prompt_text: "Two" }], inputs), /quota or rate limit/);
+  const delays = [];
+  const execute = runner(async () => { calls++; return providerFailure(503); }, delays);
+  await assert.rejects(execute([{ prompt_text: "One" }, { prompt_text: "Two" }], inputs), /couldn’t finish.*Your information is still here/);
+  assert.equal(calls, 3);
+  assert.deepEqual(delays, [1000, 2000]);
+});
+
+test("auth, request, model, and unknown JavaScript errors fail immediately", async () => {
+  for (const status of [400, 401, 403, 404, 422]) {
+    let calls = 0;
+    const delays = [];
+    const execute = runner(async () => { calls++; return providerFailure(status); }, delays);
+    await assert.rejects(execute([{ prompt_text: "One" }], inputs), /No run was saved/);
+    assert.equal(calls, 1);
+    assert.deepEqual(delays, []);
+  }
+  let calls = 0;
+  const execute = runner(async () => { calls++; throw new Error("private error"); });
+  await assert.rejects(execute([{ prompt_text: "One" }], inputs), /Could not reach Gemini/);
   assert.equal(calls, 1);
+});
+
+test("a coded temporary network failure is retried", async () => {
+  let calls = 0;
+  const delays = [];
+  const execute = runner(async () => {
+    if (++calls === 1) throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+    return response(JSON.stringify(output));
+  }, delays);
+  assert.deepEqual(await execute([{ prompt_text: "One" }], inputs), output);
+  assert.deepEqual(delays, [1000]);
 });
 test("empty chains, truncated responses and malformed outputs fail", async () => {
   await assert.rejects(runner(async () => response("unused"))([], inputs), /at least one/);
@@ -79,7 +134,7 @@ test("empty chains, truncated responses and malformed outputs fail", async () =>
   await assert.rejects(runner(async () => response("{}"))([{ prompt_text: "One" }], inputs), /missing required/);
 });
 
-function actionHarness({ legacy = false, failGeneration = false, failSave = false, denyAuth = false } = {}) {
+function actionHarness({ legacy = false, failGeneration = false, failSave = false, denyAuth = false, execute = async () => output } = {}) {
   const calls = [];
   let generated = 0;
   const supabase = { from(table) {
@@ -99,7 +154,13 @@ function actionHarness({ legacy = false, failGeneration = false, failSave = fals
     };
     return builder;
   } };
+  const shared = load("../lib/run-study-chain.ts", {
+    "@/lib/workspace": { WORKSPACE: "plan-my-study" },
+    "@/lib/study-plan": contracts,
+    "@/lib/gemini": { executeStudyChain: async (...args) => { generated++; if (failGeneration) throw new Error("Generation failed"); return execute(...args); } },
+  });
   const actions = load("../app/run-actions.ts", {
+    "@/lib/run-study-chain": shared,
     "next/cache": { revalidatePath() {} },
     "@/lib/auth": { requireSuperadmin: async () => { if (denyAuth) throw new Error("Denied"); return { supabase, user: { id: "real-user" } }; } },
     "@/lib/workspace": { WORKSPACE: "plan-my-study" },
@@ -135,4 +196,28 @@ test("failed generation never inserts a run; failed persistence reports failure"
   assert.match((await failed.run(7, inputs)).error, /Generation failed/);
   assert.ok(failed.calls.every(query => query.operation !== "insert"));
   assert.match((await actionHarness({ failSave: true }).run(7, inputs)).error, /could not be saved/);
+});
+
+test("the shared runner saves exactly one completed run after retries and zero after exhaustion", async () => {
+  for (const exhausted of [false, true]) {
+    let requests = 0;
+    const h = actionHarness({ execute: runner(async () => {
+      requests++;
+      if (requests === 1) return response("Priority analysis");
+      if (exhausted || requests === 2) return providerFailure(504);
+      return response(JSON.stringify(output));
+    }) });
+    const result = await h.run(7, inputs);
+    const writes = h.calls.filter(query => query.operation === "insert");
+    if (exhausted) {
+      assert.match(result.error, /couldn’t finish/);
+      assert.equal(requests, 4);
+      assert.equal(writes.length, 0);
+    } else {
+      assert.equal(result.run.id, 42);
+      assert.equal(requests, 3);
+      assert.equal(writes.length, 1);
+      assert.deepEqual(writes[0].values.output_data, output);
+    }
+  }
 });

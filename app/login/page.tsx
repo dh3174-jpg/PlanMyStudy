@@ -53,7 +53,7 @@ export default function LoginPage() {
                         marginBottom: "28px",
                     }}
                 >
-                    Sign in to access the prompt chain studio.
+                    Sign in to make a study plan that fits your life.
                 </p>
 
                 <button
