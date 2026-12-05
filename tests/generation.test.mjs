@@ -24,12 +24,12 @@ const inputs = { courses: "Microeconomics", examDates: "Nov 12, 2026", hardestSu
 // Test fixture only; the application never substitutes generated responses.
 const plan = { title: "Study Plan", summary: "Focused review", schedule: [{ day: "Monday", time: "6–7 PM", course: "Microeconomics", activity: "Review practice problems" }] };
 const output = { recommendedPlan: "balanced", recommendationReason: "Matches the available time", balanced: plan, intensive: plan, flexible: plan };
-function runner(fetch, delays = []) {
+function runner(fetch, delays = [], env = { GEMINI_API_KEY: "test-only" }, logs = []) {
   return load("../lib/gemini.ts", {
     "@/lib/study-plan": contracts,
     "node:timers/promises": { setTimeout: async ms => { delays.push(ms); } },
   }, {
-    process: { env: { GEMINI_API_KEY: "test-only" } }, fetch, AbortSignal, JSON,
+    process: { env }, console: { error: message => logs.push(message) }, fetch, AbortSignal, JSON,
   }).executeStudyChain;
 }
 const response = (text, finishReason = "STOP") => ({ ok: true, json: async () => ({ candidates: [{ finishReason, content: { parts: [{ text }] } }] }) });
@@ -107,7 +107,8 @@ test("auth, request, model, and unknown JavaScript errors fail immediately", asy
     let calls = 0;
     const delays = [];
     const execute = runner(async () => { calls++; return providerFailure(status); }, delays);
-    await assert.rejects(execute([{ prompt_text: "One" }], inputs), /No run was saved/);
+    const expected = [401, 403, 404].includes(status) ? /AI generation is temporarily unavailable/ : /No run was saved/;
+    await assert.rejects(execute([{ prompt_text: "One" }], inputs), expected);
     assert.equal(calls, 1);
     assert.deepEqual(delays, []);
   }
@@ -169,6 +170,18 @@ function actionHarness({ legacy = false, failGeneration = false, failSave = fals
   });
   return { calls, generated: () => generated, run: actions.runChain };
 }
+test("missing or blank Gemini credentials are logged on the server and return only a friendly action error", async () => {
+  for (const env of [{}, { GEMINI_API_KEY: "   " }]) {
+    const logs = [];
+    const execute = runner(() => assert.fail("Gemini must not be called without a key"), [], env, logs);
+    const h = actionHarness({ execute });
+    const result = await h.run(7, inputs);
+    assert.equal(result.error, "AI generation is temporarily unavailable. Please try again later.");
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /Set GEMINI_API_KEY on the server/);
+    assert.ok(h.calls.every(query => query.operation !== "insert"));
+  }
+});
 test("generation rejects unauthorized users and foreign workspaces before provider work", async () => {
   const denied = actionHarness({ denyAuth: true });
   await assert.rejects(denied.run(7, inputs), /Denied/);

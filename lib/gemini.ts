@@ -9,6 +9,11 @@ const retryableNetworkCodes = new Set([
 ]);
 const retryDelays = [1000, 2000];
 
+function reportGeminiConfigurationError(message: string): never {
+  console.error(message);
+  throw new Error("AI generation is temporarily unavailable. Please try again later.");
+}
+
 function isTemporaryNetworkError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   if (error.name === "NetworkError" || error.name === "TimeoutError") return true;
@@ -39,12 +44,13 @@ async function requestGeminiStep(url: string, request: RequestInit & { signal: A
       // Release the response without reading or exposing the provider error body.
       void response.body?.cancel().catch(() => {});
       if (!retryableStatuses.has(response.status)) {
-        const reason = [401, 403].includes(response.status)
-          ? "Gemini rejected the API credential. Check the server's API key and permissions."
-          : response.status === 404
-            ? "The configured Gemini model is unavailable. Check GEMINI_MODEL on the server."
-            : "Gemini could not complete this request.";
-        throw new Error(`Step ${step}: ${reason} No run was saved.`);
+        if (response.status === 401 || response.status === 403) {
+          reportGeminiConfigurationError(`Gemini rejected the API credential (HTTP ${response.status}). Check GEMINI_API_KEY and its permissions.`);
+        }
+        if (response.status === 404) {
+          reportGeminiConfigurationError("The configured Gemini model is unavailable. Check GEMINI_MODEL on the server.");
+        }
+        throw new Error(`Step ${step}: Gemini could not complete this request. No run was saved.`);
       }
     }
 
@@ -64,10 +70,12 @@ async function requestGeminiStep(url: string, request: RequestInit & { signal: A
 export async function executeStudyChain(
   steps: { prompt_text: string }[], inputs: StudyInputs,
 ): Promise<StudyOutput> {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new Error("Gemini is not configured. Set GEMINI_API_KEY on the server.");
+  const key = process.env.GEMINI_API_KEY?.trim();
+  if (!key) reportGeminiConfigurationError("Gemini is not configured. Set GEMINI_API_KEY on the server.");
   const model = process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
-  if (!/^[a-zA-Z0-9.-]+$/.test(model)) throw new Error("The server's Gemini model setting is invalid.");
+  if (!/^[a-zA-Z0-9.-]+$/.test(model)) {
+    reportGeminiConfigurationError("The server's GEMINI_MODEL setting is invalid.");
+  }
   if (!steps.length) throw new Error("Add at least one prompt step before running this chain.");
   if (steps.length > 20) throw new Error("Please keep this study-planning chain to 20 steps or fewer.");
   const signal = AbortSignal.timeout(240_000);

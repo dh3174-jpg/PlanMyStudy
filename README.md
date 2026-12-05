@@ -9,12 +9,12 @@ Keep these values in `.env.local` (never commit credentials):
 ```dotenv
 NEXT_PUBLIC_SUPABASE_URL=your_supabase_url
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=your_publishable_key
-GEMINI_API_KEY=your_server_side_gemini_key
+GEMINI_API_KEY=your_key_here
 # Optional; defaults to gemini-3.1-flash-lite:
 GEMINI_MODEL=gemini-3.1-flash-lite
 ```
 
-Start with `npm run dev`. Google OAuth and the existing callback must be configured for your local origin. Sign in with a user whose `profiles.is_superadmin` is true.
+Replace `your_key_here` with your Gemini API key, then start with `npm run dev`. Restart the dev server after changing the key. Google OAuth and the existing callback must be configured for your local origin. Sign in with a user whose `profiles.is_superadmin` is true.
 
 Gemini calls run exclusively on the server. Do not add a `NEXT_PUBLIC_` prefix to its key. The integration uses Gemini's REST GenerateContent API and structured JSON output without adding a provider SDK. See [Google's structured output documentation](https://ai.google.dev/gemini-api/docs/structured-output).
 
@@ -197,6 +197,8 @@ commit;
 The save uses `INSERT … RETURNING`, so the inserted row must also pass the SELECT policy. The read policy also lets the owner reopen the plan. Re-run the student read probe, then generate once from `/create` while signed in as that student and confirm the result also opens from `/home`. No live schema or policy changes were applied from this repository.
 
 ### Deployment and feedback setup
+
+On Vercel, add `GEMINI_API_KEY` as a server environment variable in **Settings → Environment Variables** for Production and any Preview environments that need generation. Redeploy after adding or changing the key. The app can build without it, but study-plan generation requires it at runtime.
 
 Keep existing Supabase URL/public key, server-only `GEMINI_API_KEY`, and optional `GEMINI_MODEL`. Configure production Google/Supabase OAuth origins and callbacks. `/create` and `/admin` request `maxDuration = 300`; the existing provider timeout remains 240 seconds. Verify the host allows the requested duration. There is no background job or resumable generation; after an interrupted connection, inspect recent plans before retrying to avoid a duplicate paid generation. Existing session-refresh behavior is unchanged and should be smoke-tested for expired sessions.
 
